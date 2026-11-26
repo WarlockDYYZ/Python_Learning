@@ -263,5 +263,44 @@ AI 还是厉害出 demo 就是快啊，明天读代码，先在网页上跑然�
                 dt 是上一帧到这一帧的时间差（秒）。这样帧率高低都不影响移动速度——60fps 和 144fps 下飞机速度一致。
                 这叫帧率无关（frame-rate independent）运动，是游戏循环的核心要点。
                 同理 turnSpeed * dt 保证转向速度也与帧率无关。
+        二、keys —— 输入状态机
+            1. 用对象做“输入状态表”
+                - 两个布尔字段记录“左/右按键当前是否被按住”。
+                典型的输入状态缓存模式：事件监听器只负责写状态，游戏循环负责读状态。
+                // 事件只写
+                window.addEventListener("keydown", e => {
+                  if (e.code === "ArrowLeft") keys.left = true;
+                });
+                // 循环里读
+                let turn = 0;
+                if (keys.left) turn -= 1;
+                if (keys.right) turn += 1;
+                player.angle += turn * player.turnSpeed * dt;
+            2. 为什么要这样设计，而不是直接在事件里改角度
+                如果在 keydown 里直接 player.angle -= 0.1，会有两个问题：
+                    1. 按住不放只触发一次（keydown 有系统重复延迟），转向会一顿一顿。
+                    2. 无法与 dt 结合，转向速度会随帧率变化。
+                        用状态表 + 每帧读取，就能实现“按住持续平滑转向”，并且天然支持同时按下左右键（互相抵消）。
+                    3. 用 const 的原因
+                        keys 这个对象引用永不变，只是内部 left/right 在 true/false 之间切换，所以 const 合适。
+                补充：e.code 表示物理键位（ArrowLeft），e.key 表示按出的字符。
+                     游戏里通常用 code，因为它不受输入法/大小写影响。
+        三、游戏运行时状态（let 组）
+            1. score —— 分数计数器
+                最基础的累加器，score += shape.value 之后同步到 DOM：scoreEl.textContent = "分数：" + score。
+            2. shapes / particles —— 实体数组
+                - [] 是数组字面量，这里作为“实体容器”，是游戏里管理大量对象的标准做法。
+                - 三个配套操作构成完整生命周期：
+                    生成：shapes.push({...})（createShape）
+                    更新：forEach 遍历改属性（updateShapes）
+                    销毁：filter 或 splice 移除（updateShapes / checkCollisions）
+                    shapes = shapes.filter(shape => shape.life > 0);   // 过滤掉生命耗尽的
+                    shapes.splice(i, 1);                                // 移除被撞击的
+                注意：filter 返回新数组，所以要重新赋值给 shapes；而 splice 是原地修改。
+                     for (let i = shapes.length - 1; i >= 0; i--) 倒序遍历配合 splice，是为了避免正序删除时索引错位——这是个很实用的技巧。
+
+
+
+
 
 
