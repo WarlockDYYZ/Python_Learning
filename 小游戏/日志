@@ -298,8 +298,20 @@ AI 还是厉害出 demo 就是快啊，明天读代码，先在网页上跑然�
                     shapes.splice(i, 1);                                // 移除被撞击的
                 注意：filter 返回新数组，所以要重新赋值给 shapes；而 splice 是原地修改。
                      for (let i = shapes.length - 1; i >= 0; i--) 倒序遍历配合 splice，是为了避免正序删除时索引错位——这是个很实用的技巧。
-
-
+            3. lastTime = performance.now() —— 时间基准
+                理解游戏循环的关键变量。
+                - performance.now() 返回页面打开至今的高精度毫秒数（浮点数，比 Date.now() 精确，不受系统时间调整影响）。
+                - 主循环里：
+                    function loop(now) {
+                      const dt = (now - lastTime) / 1000;
+                      lastTime = now;
+                      ...
+                    }
+                - now 由 requestAnimationFrame 自动传入，是这一帧的时间戳。
+                - (now - lastTime) / 1000 算出上一帧到这一帧过了多少秒，即 dt。
+                - 除以 1000 是因为 performance.now() 是毫秒，而速度单位是“每秒”，必须统一量纲。
+                注意：第一帧的 dt 可能偏大（因为 lastTime 是脚本执行时刻，而 now 是下一帧时刻）。
+                     正式项目常做 dt = Math.min(dt, 0.1) 钳制，防止切后台回来时 dt 巨大导致物体瞬移。
 
 
 
