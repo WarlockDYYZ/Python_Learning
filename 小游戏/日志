@@ -312,6 +312,45 @@ AI 还是厉害出 demo 就是快啊，明天读代码，先在网页上跑然�
                 - 除以 1000 是因为 performance.now() 是毫秒，而速度单位是“每秒”，必须统一量纲。
                 注意：第一帧的 dt 可能偏大（因为 lastTime 是脚本执行时刻，而 now 是下一帧时刻）。
                      正式项目常做 dt = Math.min(dt, 0.1) 钳制，防止切后台回来时 dt 巨大导致物体瞬移。
+            4. spawnTimer / spawnInterval —— 计时器与生成节奏
+                - 加计时器模式：每帧累加 dt，超过阈值就触发动作并清零。
+                - spawnInterval = 0.8 表示平均每 0.8 秒生成一个图形（约 1.25 个/秒）。
+                - 用 let 是因为 spawnTimer 每帧都要变；spawnInterval 目前是常量，但作者用 let 是为了以后可能做“难度递增”（比如随分数减小间隔）。
+                这个模式可以无限扩展：想做“每 10 秒刷一个金色稀有图形”，再加一个 rareTimer 即可。
+        四、shapeColors —— 颜色配置表
+            1. 数组作为“配置池”
+                - 把可选值放进数组，用随机索引取值，是数据驱动的雏形：
+                    const color = shapeColors[Math.floor(Math.random() * shapeColors.length)];
+                - Math.random() 返回 [0, 1)，乘长度后 Math.floor 取整，得到 0 ~ length-1 的合法索引。
+                - 想加新颜色只需往数组里加一项，不用改逻辑代码——这就是配置与逻辑分离的好处。
+            2. 十六进制颜色表示法
+                #RRGGBB 格式，两位一组分别表示红、绿、蓝通道（00–FF，即 0–255）：
+                    值	        含义
+                    #00ffff	    青（0红 + 满绿 + 满蓝），经典赛博荧光色
+                    #ff00ff	    品红
+                    #00ff88	    荧光绿
+                    #ffcc00	    金黄
+                    #ff5577	    珊瑚红
+                    #77aaff	    天蓝
+                这些颜色都是高饱和度、高明度的，配黑色背景 + shadowBlur 发光，正是“荧光几何”视觉风格的来源。
+                注意：Canvas 也支持 rgba(0,255,255,0.5) 和 hsl()。做粒子渐隐时常用 globalAlpha 而不是改颜色，你代码里就是这么做的。
+            3. 用 const：数组引用不变，只是读取元素。即使以后 push 新颜色，绑定也没变，所以 const 正确。
+        五、整体设计模式小结
+            分类	        变量	                        特点
+            实体数据	    player	                    单例对象，字段描述状态
+            输入状态	    keys	                    布尔表，事件写、循环读
+            集合数据	    shapes、particles	        数组，push/filter/splice 管理生命周期
+            标量状态	    score、lastTime、spawnTimer	数字，每帧或事件更新
+            配置常量	    shapeColors、spawnInterval	池子/参数，调平衡就改这里
+            判断 const 还是 let 的实用标准：这个变量的引用/值本身会不会被整体替换？会 → let；不会（只改内部属性）→ const。
+            按这个标准，shapes 用 let 是因为 filter 后整体重新赋值；player 用 const 是因为只改属性。逻辑完全自洽。
+
+
+
+
+
+
+
 
 
 
