@@ -347,6 +347,35 @@ AI 还是厉害出 demo 就是快啊，明天读代码，先在网页上跑然�
 11-29
 在思考加什么功能的时候，突然想到，这个游戏该怎么算结束呐？是关卡还是分数？
 
+11-30
+函数及事件拆解：
+    random(min, max) {...}
+        这个我直接就能看懂，也没有什么要补充的内容。
+        生成[min,max)之间的随机数。
+
+    createShape() {...}
+
+    createParticles(x, y, color) {...}
+    drawPlayer() {...}
+    drawShape(shape) {...}
+    drawParticles() {...}
+    updatePlayer(dt) {...}
+    updateShape(dt) {...}
+    updateParticles(dt) {...}
+    check Collisions() {...}
+    update(dt) {...}
+    draw() {...}
+    loop(now) {...}
+    window.addEventListener("keydown", e => {...})
+    window.addEventListener("keyup", e => {...})
+    canvas.addEventListener("touchstart", e => {...})
+    canvas.addEventListener("touchend", () => {...})
+    for
+    requestAnimationFrame(loop)
+
+
+
+
 
 
 
