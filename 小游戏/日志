@@ -379,7 +379,45 @@ AI 还是厉害出 demo 就是快啊，明天读代码，先在网页上跑然�
 12-2
 上下午事情都挺多的
 
+12-3
+函数及事件拆解：
+    random(min, max) {...}
+        这个我直接就能看懂，也没有什么要补充的内容。
+        生成[min,max)之间的随机数。
+        目前函数取不到上界，可能改。（今天改了）
 
+    createShape() {...}
+        游戏“内容”的来源，几乎绘制所有玩家看到的几何图形。
+        1. 前两行：随机决定“形状”和“颜色”
+            const sides = randomInt(3, 6);
+            添加的新函数可以取到整数边界，数字对应生成的几何图形的边数，所以游戏里会出现三角形、四边形、五边形、六边形。
+            const color = shapeColors[randomInt(0, shapeColors.length - 1)];
+            (length 返回的是最大索引值 + 1)
+
+    createParticles(x, y, color) {...}
+
+    函数间协同关系：
+        random()  ←─ 被上面两个函数反复调用（工具层）
+
+        createShape()
+            ↓ 读取 width/height/shapeColors
+            ↓ 生成随机属性对象
+            → shapes.push(...)      ← 世界里的“目标池”
+
+                （玩家飞行 → checkCollisions 命中）
+
+        createParticles(x, y, color)
+            ↓ 极坐标分解出 vx/vy
+            → particles.push(...)   ← 特效池
+
+    - random = 随机性来源（保证每局不同，这是重玩价值的基础）
+    - createShape = 内容投放（决定玩家这一秒要面对什么）
+    - createParticles = 反馈输出（决定玩家做完动作后有多爽）
+    三者共同支撑起“随机生成 → 玩家决策 → 摧毁 → 视觉奖励”这个核心循环。
+
+
+updateParticles(dt) → 位置积分、寿命递减
+drawParticles()     → 按 life/maxLife 渐隐渲染
 
 
 
