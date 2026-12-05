@@ -422,7 +422,90 @@ drawParticles()     → 按 life/maxLife 渐隐渲染
 12-4
 明天上午要上班
 
+12-5
+    createShape() {...}
+        游戏“内容”的来源，几乎绘制所有玩家看到的几何图形。
+        1. 前两行：随机决定“形状”和“颜色”
+            const sides = randomInt(3, 6);
+            添加的新函数可以取到整数边界，数字对应生成的几何图形的边数，所以游戏里会出现三角形、四边形、五边形、六边形。
+            const color = shapeColors[randomInt(0, shapeColors.length - 1)];
+            (length 返回的是最大索引值 + 1)
+        2. shapes.push({...})：把新实体塞进世界
+            push 是数组尾部追加方法，会修改原数组并返回新长度。
+            这里不关心返回值，只关心副作用——shapes 数组多了一个元素，下一帧 updateShapes 和 drawShapes 就会自动处理它。
+            这就是“实体容器”模式：游戏世界 = 一个数组，生成 = push，销毁 = filter/splice。
+        3. 逐个字段的设计意图
+            字段	        计算方式	                    作用与设计理由
+            x	        random(40, width - 40)	    水平位置。留 40px 边距，防止图形贴边被裁切，也避免生成在屏幕外
+            y	        random(40, height - 40)	    垂直位置，同理留边距
+            radius	    random(14, 26)	            半径（同时决定绘制大小和碰撞判定），大小随机增加视觉层次
+            sides	    3~6	                        边数，决定是三角形还是六边形
+            color	    从色板取	                    荧光配色，配合 shadowBlur 发光
+            angle	    random(0, Math.PI * 2)	    初始旋转角度（弧度），0 ~ 2π 即一整圈，让每个图形朝向不同
+            rotateSpeed	random(-1.5, 1.5)	        自转角速度（弧度/秒）。正负随机→有的顺时针转、有的逆时针转，画面更活
+            value	    sides * 10	                分值：边数越多分越高（30/40/50/60）
+            life	    random(4, 8)	            存活秒数，到期自动消失，防止屏幕上堆积过多图形
 
+    createParticles(x, y, color) {...}
+        摧毁时的碎片特效（这是第一版的代码解读，变成第二版改动不大，先学会第一版）
+        1. 功能
+            在 (x, y) 位置一次性生成粒子，每个粒子向随机方向以随机速度飞散，并携带寿命与颜色。是“打击感”的主要来源。
+        2. 参数与 ES6 简写
+            - x, y：爆点坐标，由调用方（碰撞检测）传入，通常是图形中心。
+            - color：粒子颜色，让碎片继承被摧毁图形的颜色，视觉上形成“同源”感。
+            - particles.push({ x, y, ... }) 里的 x, y 是 ES6 对象属性简写，等价于 x: x, y: y。
+        3. 数学：极坐标 → 直角坐标
+            第一版绘制的粒子是 (x, y) -> (vx, vy) 的一条与碰撞图形颜色相同存活时间随机的线
+
+    函数间协同关系：
+        random()  ←─ 被上面两个函数反复调用（工具层）
+
+        createShape()
+            ↓ 读取 width/height/shapeColors
+            ↓ 生成随机属性对象
+            → shapes.push(...)      ← 世界里的“目标池”
+
+                （玩家飞行 → checkCollisions 命中）
+
+        createParticles(x, y, color)
+            ↓ 极坐标分解出 vx/vy
+            → particles.push(...)   ← 特效池
+
+    - random = 随机性来源（保证每局不同，这是重玩价值的基础）
+    - createShape = 内容投放（决定玩家这一秒要面对什么）
+    - createParticles = 反馈输出（决定玩家做完动作后有多爽）
+    三者共同支撑起“随机生成 → 玩家决策 → 摧毁 → 视觉奖励”这个核心循环。
+
+    补充：
+        - 同样是设置数组上限，.shift() 和 .splice(0, particles.length - MAX_PARTICLES) 的区别是什么？
+            两者都是原地修改数组、都从头部删除、时间复杂度都是 O(n)，区别主要在删几个和返回什么。
+            对比项	shapes.shift()	                        particles.splice(0, n)
+            语义	    移除第一个元素（出队）	                    从索引 0 起移除n 个元素
+            参数	    不接收参数	                            (start, deleteCount, ...要插入的元素)
+            返回值	被删掉的那一个元素（空数组时返回 undefined）	一个新数组，装所有被删的元素
+            能否插入	不能	                                    能（第三及以后参数会插到删除位置）
+            典型用途	队列 / 固定长度滑窗	                    批量删除、任意位置增删
+            shift 是“删一个”，splice(0, n) 是“删一批”。
+            1. 为什么代码里两处用了不同写法
+                - shapes：每次只生成一个，所以只需淘汰一个
+                    “先进先出”的滑窗：最旧的图形先消失。
+                    用 shift 最贴切，返回值（被删的图形对象）不需要，直接忽略。
+                - particles：一次爆炸可能塞进十几个，溢出量不固定
+                    splice(0, k) 一次搞定，只做一次内存搬移。
+            2. 补充的补充
+                - 两者都改变原数组，不改变引用
+                    shapes、particles 是 let 声明的全局数组，updateShapes、drawShapes、checkCollisions 都通过这个名字访问。
+                    shift / splice 是原地操作，数组对象还是同一个，所以任何持有引用的地方都自动看到最新内容。
+                    对比 filter：
+                        shapes = shapes.filter(s => s.life > 0);   // 产生新数组并重新赋值
+                        filter 返回新数组，必须重新赋值给 shapes（所以 shapes 得用 let）。
+                        而 splice / shift 不需要赋值。
+                - 参数为 0 或负数时是安全的，deleteCount 为负数时会被按 max(length + deleteCount, 0) 处理，等价于删 0 个，
+                  splice(0, 0) 什么都不删，只返回空数组。
+                - shift() 对空数组不报错。返回 undefined，不会抛异常。
+                - 性能上两者同阶，都不适合超大数组，V8 里对紧凑数组（packed array），shift 和 splice(0, n) 都需要把后续元素整体前移，
+                  是 O(n)。
+                  如果未来要优化，优化预案为使用 "对象池"。
 
 
 
