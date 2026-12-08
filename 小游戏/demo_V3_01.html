@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>荧光飞船 Demo</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #000;
+            overflow: hidden;
+            font-family: Arial, sans-serif;
+            color: #fff;
+        }
+
+        #gameCanvas {
+            display: block;
+            background: #000;
+        }
+
+        #score {
+            position: fixed;
+            top: 20px;
+            left: 20px;
+            font-size: 24px;
+            color: #0ff;
+            text-shadow: 0 0 10px #0ff;
+            z-index: 10;
+        }
+
+        #tip {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 14px;
+            color: rgba(255, 255, 255, 0.7);
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+<div id="score">分数：0</div>
+<canvas id="gameCanvas"></canvas>
+<div id="tip">← / → 或点击屏幕左右控制方向</div>
+
+<script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    const scoreEl = document.getElementById("score");
+
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+
+    canvas.width = width;
+    canvas.height = height;
+
+    window.addEventListener("resize", () => {
+        width = window.innerWidth;
+        height = window.innerHeight;
+        canvas.width = width;
+        canvas.height = height;
+    });
+
+    const player = {
+        x: width / 2,
+        y: height * 0.75,
+        angle: 0,
+        speed: 260,
+        turnSpeed: 2.2,
+        radius: 18,
+        size: 24
+    };
+
+    const keys = {
+        left: false,
+        right: false
+    };
+
+    let score = 0;
+    let shapes = [];
+    let particles = [];
+    let lastTime = performance.now();
+    let spawnTimer = 0;
+    let spawnInterval = 0.8;
+    let gameTime = 0;      // 全局累计时间(秒)，供脉动发光等动画使用
+
+    const shapeTypes = [
+        { type: "normal",   label: "普通三角", sides: 3, radius: 20, hp: 1, score: 10,  weight: 40 },
+        { type: "drift",    label: "漂流方块", sides: 4, radius: 24, hp: 1, score: 20,  weight: 26 },
+        { type: "splitter", label: "分裂五边", sides: 5, radius: 28, hp: 1, score: 30,  weight: 16 },
+        { type: "armor",    label: "护盾六边", sides: 6, radius: 32, hp: 3, score: 45,  weight: 10 },
+        { type: "rare",     label: "稀有八角", sides: 8, radius: 38, hp: 1, score: 100, weight: 4 }
+    ];
+
+    const shapeTypeMap = {};
+    for (const cfg of shapeTypes) shapeTypeMap[cfg.type] = cfg;
+
+    // 特效组合表：未登记的类型 = 完全无特效
+    // stage: "pre" 在 fill 之前执行（用于设置 shadow 等状态），"post" 在 fill 之后执行
+    const shapeEffects = {
+        splitter: [
+            { stage: "post", fn: fxDoubleOutline, width: 2,   color: "rgba(255,255,255,0.80)" }
+        ],
+        armor: [
+            { stage: "post", fn: fxDoubleOutline, width: 3,   color: "rgba(255,255,255,0.90)" }
+        ],
+        rare: [
+            { stage: "pre",  fn: fxPulseGlow,     base: 10, amp: 20, speed: 4 },
+            { stage: "post", fn: fxDoubleOutline, width: 2.5, color: "rgba(255,255,255,0.95)" }
+        ]
+    };
+
+    // 实例级特效看 shape.fx（按实体挂载，运行时临时状态）
+
+    // 只在逻辑层调用：命中、受击、进入狂暴等
+    function setHitFx(shape, duration = 0.25) {
+        if (!shape.fx) shape.fx = {};
+        shape.fx.flash = duration;
+        shape.fx.flashMax = duration;
+    }
+
+    // 每帧衰减，结束后释放对象，避免实体长期挂着空 fx
+    function updateInstanceFx(shape, dt) {
+        const fx = shape.fx;
+        if (!fx || fx.flash == null) return;
+
+        fx.flash -= dt;
+        if (fx.flash <= 0) {
+            fx.flash = 0;
+            shape.fx = null;
+        }
+    }
+
+    // 只读渲染：复用 buildShapePath 建立的同一条路径，再盖一层白
+    function applyInstanceFx(ctx, shape) {
+        const fx = shape.fx;
+        if (!fx || !fx.flash) return;
+
+        const a = fx.flash / (fx.flashMax || 1);   // 归一化：1 → 0
+        ctx.globalAlpha = a;
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 4;                         // 加粗，受击白闪更醒目
+        ctx.shadowColor = "#ffffff";
+        ctx.shadowBlur = 12 * a;                   // 光晕随渐隐衰减
+        ctx.stroke();                              // 复用同一条路径，描白边而非填充
+        ctx.globalAlpha = 1;
+    }
+
+    const shapeColors = [
+        "#00ffff",
+        "#ff00ff",
+        "#00ff88",
+        "#ffcc00",
+        "#ff5577",
+        "#77aaff"
+    ];
+
+    // 单层描边（备用：当前 shapeEffects 未登记使用，保留供后续类型调用）
+    function fxOutline(ctx, shape, opts) {
+        // 防止锐角顶点出现 miter 尖刺
+        ctx.lineJoin = "round";
+        ctx.lineWidth = opts.width;
+        ctx.strokeStyle = opts.color;
+        ctx.stroke();
+    }
+
+    // 双层轮廓：先粗后细、先淡后亮，细边压住粗边形成层次
+    function fxDoubleOutline(ctx, shape, opts) {
+        ctx.lineJoin = "round";
+        ctx.lineWidth = opts.width + 4;
+        ctx.strokeStyle = "rgba(255,255,255,0.18)";
+        ctx.stroke();
+        ctx.lineWidth = opts.width;
+        ctx.strokeStyle = opts.color;
+        ctx.stroke();
+    }
+
+    // 脉动发光：只设置 shadow 状态，因此必须在 fill 之前执行
+    function fxPulseGlow(ctx, shape, opts, gameTime) {
+        const t = 0.5 + 0.5 * Math.sin(gameTime * opts.speed + shape.phase);
+        ctx.shadowColor = shape.color;
+        ctx.shadowBlur = opts.base + t * opts.amp;
+    }
+
+    function random(min, max) {
+        return Math.random() * (max - min) + min;
+    }
+
+    function randomInt(min, max) {
+        return Math.floor(Math.random() * (max - min + 1)) + min;
+    }
+
+    // 实体上限，防止数组内容过大，长时间游玩掉帧
+    const MAX_SHAPES = 22;
+    const MAX_PARTICLES = 300;
+
+    // 按 weight 加权随机取一个类型配置
+    function pickShapeType() {
+        let total = 0;
+        for (const cfg of shapeTypes) total += cfg.weight;
+
+        let r = Math.random() * total;
+        for (const cfg of shapeTypes) {
+            r -= cfg.weight;
+            if (r < 0) return cfg;
+        }
+        return shapeTypes[shapeTypes.length - 1];   // 兜底，防浮点误差
+    }
+
+    function createShape() {
+        const cfg = pickShapeType();
+        const color = shapeColors[randomInt(0, shapeColors.length - 1)];
+
+        // 生成边距随半径变化，避免大图形被裁切（八角形 radius 38 + 描边外扩）
+        const pad = cfg.radius + 8;
+
+        // 超过上限则淘汰最旧的，保证生成节奏不断档
+        if (shapes.length >= MAX_SHAPES) {
+            shapes.shift();
+        }
+
+        shapes.push({
+            type: cfg.type,
+            x: random(pad, width - pad),
+            y: random(pad, height - pad),
+            radius: cfg.radius,
+            sides: cfg.sides,
+            color,
+            hp: cfg.hp,
+            score: cfg.score,
+            angle: random(0, Math.PI * 2),
+            rotateSpeed: random(-1.5, 1.5),
+            phase: cfg.type === "rare" ? random(0, Math.PI * 2) : 0,
+            life: random(4, 8)
+        });
+    }
+
+    function createParticles(x, y, color, radius = 20) {
+        // 粒子数量与图形规模挂钩：radius 14→8 个，26→20 个
+        const t = Math.max(0, Math.min(1, (radius - 20) / (38 - 20)));
+        const count = Math.round(8 + t * 16);
+
+        for (let i = 0; i < count; i++) {
+            const angle = random(0, Math.PI * 2);
+            const speed = random(60, 220);
+
+            particles.push({
+                x,
+                y,
+                vx: Math.cos(angle) * speed,
+                vy: Math.sin(angle) * speed,
+                life: random(0.3, 0.7),
+                maxLife: 0.7,
+                color
+            });
+        }
+
+        // 超出上限时裁掉最旧的粒子
+        if (particles.length > MAX_PARTICLES) {
+            particles.splice(0, particles.length - MAX_PARTICLES);
+        }
+    }
+
+    function drawPlayer() {
+        ctx.save();
+        ctx.translate(player.x, player.y);
+        ctx.rotate(player.angle);
+
+        ctx.strokeStyle = "#00ffff";
+        ctx.lineWidth = 2;
+        ctx.shadowBlur = 16;
+        ctx.shadowColor = "#00ffff";
+
+        ctx.beginPath();
+        ctx.moveTo(0, -player.size);
+        ctx.lineTo(player.size * 0.7, player.size * 0.8);
+        ctx.lineTo(0, player.size * 0.45);
+        ctx.lineTo(-player.size * 0.7, player.size * 0.8);
+        ctx.closePath();
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(0, -player.size);
+        ctx.lineTo(0, player.size * 0.45);
+        ctx.stroke();
+
+        ctx.restore();
+    }
+
+    // 路径构建单独抽出：beginPath 一次，stroke / fill 共用同一条路径
+    function buildShapePath(ctx, sides, radius) {
+        ctx.beginPath();
+        for (let i = 0; i < sides; i++) {
+            const a = (i / sides) * Math.PI * 2 - Math.PI / 2;
+            const px = Math.cos(a) * radius;
+            const py = Math.sin(a) * radius;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+    }
+
+    // 按 stage 执行该类型登记的特效
+    function applyShapeEffects(ctx, shape, gameTime, stage) {
+        const list = shapeEffects[shape.type];
+        if (!list) return;
+        for (const e of list) {
+            if (e.stage !== stage) continue;
+            e.fn(ctx, shape, e, gameTime);      // 把登记项本身当 opts 传入
+        }
+    }
+
+    function drawShape(shape) {
+        const cfg = shapeTypeMap[shape.type] || shapeTypes[0];
+
+        ctx.save();
+        ctx.translate(shape.x, shape.y);
+        ctx.rotate(shape.angle);
+
+        buildShapePath(ctx, cfg.sides, shape.radius);
+
+        // 主体：第一版风格——不填充，只用颜色描一条带光晕的荧光轮廓线
+        ctx.lineJoin = "round";            // 防止锐角顶点出现 miter 尖刺
+        ctx.strokeStyle = shape.color;
+        ctx.lineWidth = 2;
+        ctx.shadowColor = shape.color;
+        ctx.shadowBlur = 14;               // 荧光光晕
+
+        // pre 阶段（如 rare 的脉动发光）会覆盖上面的 shadowBlur
+        applyShapeEffects(ctx, shape, gameTime, "pre");
+
+        ctx.stroke();                      // 荧光线条主体
+
+        applyShapeEffects(ctx, shape, gameTime, "post");  // 双层外轮廓
+
+        // 实例级特效最后画（受击白闪，描边而非填充）
+        applyInstanceFx(ctx, shape);
+
+        ctx.restore();
+    }
+
+    function drawParticles() {
+        particles.forEach(p => {
+            ctx.save();
+            ctx.globalAlpha = p.life / p.maxLife;
+            ctx.strokeStyle = p.color;
+            ctx.lineWidth = 2;
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = p.color;
+
+            ctx.beginPath();
+            ctx.moveTo(p.x, p.y);
+            ctx.lineTo(p.x - p.vx * 0.02, p.y - p.vy * 0.02);
+            ctx.stroke();
+
+            ctx.restore();
+        });
+    }
+
+    function updatePlayer(dt) {
+        let turn = 0;
+
+        if (keys.left) turn -= 1;
+        if (keys.right) turn += 1;
+
+        player.angle += turn * player.turnSpeed * dt;
+
+        player.x += Math.sin(player.angle) * player.speed * dt;
+        player.y -= Math.cos(player.angle) * player.speed * dt;
+
+        if (player.x < 0) player.x = width;
+        if (player.x > width) player.x = 0;
+        if (player.y < 0) player.y = height;
+        if (player.y > height) player.y = 0;
+    }
+
+    function updateShapes(dt) {
+        shapes.forEach(shape => {
+            shape.angle += shape.rotateSpeed * dt;
+            shape.life -= dt;
+            // 每帧结束后的衰减动作
+            updateInstanceFx(shape, dt);
+        });
+
+        shapes = shapes.filter(shape => shape.life > 0);
+    }
+
+    function updateParticles(dt) {
+        particles.forEach(p => {
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.vx *= 0.98;
+            p.vy *= 0.98;
+            p.life -= dt;
+        });
+
+        particles = particles.filter(p => p.life > 0);
+    }
+
+    function checkCollisions() {
+        for (let i = shapes.length - 1; i >= 0; i--) {
+            const shape = shapes[i];
+
+            const dx = player.x - shape.x;
+            const dy = player.y - shape.y;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+
+            if (distance < player.radius + shape.radius) {
+                shape.hp -= 1;                        // 启用原先预留的字段
+
+                if (shape.hp > 0) {
+                    // 未摧毁：白闪 + 小爆点，给明确的“撞到了但没死”反馈
+                    setHitFx(shape, 0.25);
+                    createParticles(shape.x, shape.y, shape.color, shape.radius * 0.5);
+                } else {
+                    // 摧毁：结算 + 完整爆破 + 移除
+                    score += shape.score;
+                    scoreEl.textContent = "分数：" + score;
+                    createParticles(shape.x, shape.y, shape.color, shape.radius);
+                    shapes.splice(i, 1);
+                }
+            }
+        }
+    }
+
+    function update(dt) {
+        gameTime += dt;
+
+        updatePlayer(dt);
+        updateShapes(dt);
+        updateParticles(dt);
+        checkCollisions();
+
+        spawnTimer += dt;
+
+        if (spawnTimer > spawnInterval) {
+            createShape();
+            spawnTimer = 0;
+        }
+    }
+
+    function draw() {
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, width, height);
+
+        shapes.forEach(drawShape);
+        drawParticles();
+        drawPlayer();
+    }
+
+    function loop(now) {
+        const dt = (now - lastTime) / 1000;
+        lastTime = now;
+
+        update(dt);
+        draw();
+
+        requestAnimationFrame(loop);
+    }
+
+    window.addEventListener("keydown", e => {
+        if (e.code === "ArrowLeft") keys.left = true;
+        if (e.code === "ArrowRight") keys.right = true;
+    });
+
+    window.addEventListener("keyup", e => {
+        if (e.code === "ArrowLeft") keys.left = false;
+        if (e.code === "ArrowRight") keys.right = false;
+    });
+
+    canvas.addEventListener("touchstart", e => {
+        const touch = e.touches[0];
+
+        if (touch.clientX < width / 2) {
+            keys.left = true;
+        } else {
+            keys.right = true;
+        }
+    });
+
+    canvas.addEventListener("touchend", () => {
+        keys.left = false;
+        keys.right = false;
+    });
+
+    for (let i = 0; i < 8; i++) {
+        createShape();
+    }
+
+    requestAnimationFrame(loop);
+</script>
+</body>
+</html>
