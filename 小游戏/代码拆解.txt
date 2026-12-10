@@ -171,5 +171,37 @@
     requestAnimationFrame(loop)
 
 
+一、函数功能
+    数据层  shapeTypes / shapeTypeMap / shapeColors / shapeEffects / player / keys / shapes / particles
+    工具层  random  randomInt  pickShapeType
+    生成层  createShape  createParticles  setHitFx
+    更新层  update → updatePlayer  updateShapes(→updateInstanceFx)  checkCollisions  updateParticles
+    渲染层  draw → drawShape(→buildShapePath / applyShapeEffects / applyInstanceFx)  drawParticles  drawPlayer
+    循环层  loop（requestAnimationFrame）
+
+
+二、函数说明
+    工具层
+        函数	                    功能	                            参数	                        返回
+        random(min, max)	    生成 [min, max) 区间浮点数	        min 下界（含）、max 上界（不含）	浮点数
+        randomInt(min, max)	    生成 [min, max] 区间整数	        同上，但闭区间	                整数
+        pickShapeType()	        按 weight 加权随机抽取一个类型配置	无（读 shapeTypes）	        配置对象 cfg
+
+    生成层
+        createShape() — 无参数，是"生成一个敌人"的唯一入口。
+            内部完成四件事：
+                调 pickShapeType() 拿配置
+                → 从 shapeColors 随机取色（同形状不同颜色的来源）
+                → 用 cfg.radius + 8 算生成边距（防止八角形被裁切）
+                → 超过 MAX_SHAPES 时 shift() 淘汰最旧，然后 push 新实体。
+
+        实体字段：type / x / y / radius / sides / color / hp / score / angle / rotateSpeed / phase / life。
+                其中 phase 只在 rare 上生成，供脉动发光错开相位。
+
+        createParticles(x, y, color, radius = 20) — 生成一次爆破粒子。
+            参数	    作用
+            x, y	爆破中心，通常传图形的坐标
+            color	粒子颜色，传 shape.color，保证与本体同色
+            radius	图形半径，用于归一化算粒子数量；默认 20 是给不传时的兜底
 
 
