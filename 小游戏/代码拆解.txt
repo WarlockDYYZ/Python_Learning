@@ -171,37 +171,70 @@
     requestAnimationFrame(loop)
 
 
-一、函数功能
-    数据层  shapeTypes / shapeTypeMap / shapeColors / shapeEffects / player / keys / shapes / particles
-    工具层  random  randomInt  pickShapeType
-    生成层  createShape  createParticles  setHitFx
-    更新层  update → updatePlayer  updateShapes(→updateInstanceFx)  checkCollisions  updateParticles
-    渲染层  draw → drawShape(→buildShapePath / applyShapeEffects / applyInstanceFx)  drawParticles  drawPlayer
-    循环层  loop（requestAnimationFrame）
+一、函数职责
+        数据层  shapeTypes / shapeTypeMap / shapeColors / shapeEffects / player / keys / shapes / particles
+        工具层  random  randomInt  pickShapeType
+        生成层  createShape  createParticles  setHitFx
+        更新层  update → updatePlayer  updateShapes(→updateInstanceFx)  checkCollisions  updateParticles
+        渲染层  draw → drawShape(→buildShapePath / applyShapeEffects / applyInstanceFx)  drawParticles  drawPlayer
+        循环层  loop（requestAnimationFrame）
+        依赖方向是单向的：循环层 → 更新/渲染层 → 生成层 → 工具层 → 数据层。
+        没有任何下层反向调用上层，因此代码能持续加功能而不失控。
 
+    二、逐个函数说明
+        1. 工具层
+            函数	                功能	                            参数	返回
+            random(min, max)	生成 [min, max) 区间浮点数	min 下界（含）、max 上界（不含）	浮点数
+            randomInt(min, max)	生成 [min, max] 区间整数	同上，但闭区间	整数
+            pickShapeType()	    按 weight 加权随机抽取一个类型配置	无（读 shapeTypes）	配置对象 cfg
 
-二、函数说明
-    工具层
-        函数	                    功能	                            参数	                        返回
-        random(min, max)	    生成 [min, max) 区间浮点数	        min 下界（含）、max 上界（不含）	浮点数
-        randomInt(min, max)	    生成 [min, max] 区间整数	        同上，但闭区间	                整数
-        pickShapeType()	        按 weight 加权随机抽取一个类型配置	无（读 shapeTypes）	        配置对象 cfg
+            pickShapeType 的实现是"先求权重总和，再随机落点逐个减"，所以 weight 是相对概率而非百分比——表里 40/26/16/10/4
+            会自动归一化成 41.7%/27.1%/…，改数值不用重算总和。
 
-    生成层
-        createShape() — 无参数，是"生成一个敌人"的唯一入口。
-            内部完成四件事：
-                调 pickShapeType() 拿配置
-                → 从 shapeColors 随机取色（同形状不同颜色的来源）
-                → 用 cfg.radius + 8 算生成边距（防止八角形被裁切）
-                → 超过 MAX_SHAPES 时 shift() 淘汰最旧，然后 push 新实体。
+        2. 生成层
+            - createShape() — 无参数，是"生成一个敌人"的唯一入口。
+                内部完成四件事：
+                    调 pickShapeType() 拿配置
+                    → 从 shapeColors 随机取色（同形状不同颜色的来源）
+                    → 用 cfg.radius + 8 算生成边距（防止八角形被裁切）
+                    → 超过 MAX_SHAPES 时 shift() 淘汰最旧，然后 push 新实体。
 
-        实体字段：type / x / y / radius / sides / color / hp / score / angle / rotateSpeed / phase / life。
+                实体字段：type / x / y / radius / sides / color / hp / score / angle / rotateSpeed / phase / life。
                 其中 phase 只在 rare 上生成，供脉动发光错开相位。
 
-        createParticles(x, y, color, radius = 20) — 生成一次爆破粒子。
-            参数	    作用
-            x, y	爆破中心，通常传图形的坐标
-            color	粒子颜色，传 shape.color，保证与本体同色
-            radius	图形半径，用于归一化算粒子数量；默认 20 是给不传时的兜底
+            - createParticles(x, y, color, radius = 20) — 生成一次爆破粒子。
+                参数	    作用
+                x, y	爆破中心，通常传图形的坐标
+                color	粒子颜色，传 shape.color，保证与本体同色
+                radius	图形半径，用于归一化算粒子数量；默认 20 是给不传时的兜底
+
+                内部 t = clamp((radius-20)/(38-20), 0, 1)，count = round(8 + t*16)，即半径 20→8 个、38→24 个。
+                注意这个区间必须与 shapeTypes 里的半径范围保持一致，否则会出现数量饱和。
+                现在每个粒子的 life 与 maxLife 取同一个局部随机值，所以出生 alpha = 1。
+
+            - setHitFx(shape, duration = 0.25) — 给某个实体挂"受击白闪"状态。
+                shape 是被击中的实体，duration 是持续秒数。
+                它懒创建 shape.fx = { flash, flashMax }，flashMax 存的是归一化基准，避免渐隐起点随剩余时间漂移。
+
+        3. 更新层
+            - update(dt) — 一帧的逻辑总调度。
+                dt 是距上一帧的秒数（由 loop 算好传入），所有随时间变化的量都乘它，保证不同刷新率下速度一致。
+                内部顺序固定：gameTime += dt → updatePlayer → updateShapes → checkCollisions → updateParticles → 定时生成。
+
+            - updatePlayer(dt) — 读 keys 状态，按速度乘 dt 更新 player.x/y，并做边界钳制。
+            - updateShapes(dt) — 遍历 shapes，累加 angle（旋转）、扣减 life（寿命），并调用 updateInstanceFx；
+                最后用 filter 过滤掉 life <= 0 的实体。
+
+
+
+
+
+
+
+
+
+
+
+
 
 
