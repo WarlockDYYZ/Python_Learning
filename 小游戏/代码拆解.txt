@@ -222,8 +222,164 @@
                 内部顺序固定：gameTime += dt → updatePlayer → updateShapes → checkCollisions → updateParticles → 定时生成。
 
             - updatePlayer(dt) — 读 keys 状态，按速度乘 dt 更新 player.x/y，并做边界钳制。
+
             - updateShapes(dt) — 遍历 shapes，累加 angle（旋转）、扣减 life（寿命），并调用 updateInstanceFx；
                 最后用 filter 过滤掉 life <= 0 的实体。
+
+            - updateInstanceFx(shape, dt) — 实例级特效的衰减器。
+                shape 为当前实体，dt 为帧间隔。
+                flash 递减到 0 后把 shape.fx 置 null 释放，避免实体长期挂着空对象。
+
+            - checkCollisions() — 无参数，倒序遍历 shapes 做圆形碰撞检测。
+                倒序是因为循环体内会 splice 删除元素，正序会漏检。命中后：hp -= 1；
+                若 hp > 0 走"未摧毁"分支（setHitFx + 小爆点）；否则结算 score、完整爆破、splice 移除。
+
+            - updateParticles(dt) — 遍历 particles，按 vx/vy 乘 dt 位移，扣减 life，最后过滤死亡粒子。
+
+        关于前三层的问题：
+            1. 为什么区间与 shapeTypes 不一致会"数量饱和"
+                Math.max(0, Math.min(1, x)) 叫 clamp（钳制）：无论 x 算出多大或多小，结果都被强行压回 [0, 1]。
+                t 的语义是"半径在这个区间里的百分比进度"，再喂给 count = 8 + t*16。
+                饱和的本质是：公式假设所有 radius 都落在 [20, 38]，一旦有值落在这个窗口之外，clamp 就会把它钉死在端点上，区分度消失。
+                "越大的图形爆得越多"这条规律在超过 38 之后失效了，这就是"饱和"。
+                同理若加了个 radius=15 的小图形，它和 radius=20 的 normal 都是 8 个粒子，小图形该"爆得少"的层次也没了。
+                不是报错，而是静默失效：粒子照样出，只是失去了对规模的响应。彻底解法是别写死端点，改成动态扫描区间。
+
+            2. fx 是什么时候被加到对象上的（动态属性）
+                JS 对象不需要预先声明所有字段，属性可以在任意时刻"贴"到对象上。
+                createShape 里 push 的对象没有 fx。fx 是在 setHitFx 被创建出来的：
+                    - if (!shape.fx)——第一次调用时 shape.fx 是 undefined（未定义属性读出），取反为 true，进入分支。
+                    - shape.fx = {}——给 shape 新增一个属性 fx，值是一个空对象。此时对象才多出这个键。
+                    - 后两行 shape.fx.flash = ... 是往这个刚建好的空对象里再加 flash、flashMax 两个属性。
+                fx、flash、flashMax 全都不是"创建实体时"就有的，而是第一次碰撞命中、且未摧毁时，由 setHitFx 现场贴上去的。
+                第二次命中时 shape.fx 已存在，跳过第 1 步，直接改 flash/flashMax 的值。
+
+                函数的引用与参数传递链（一条写、一条衰减、一条读）：
+                    checkCollisions（逻辑写）
+                        ▼   命中 && hp > 0
+                    setHitFx(shape, 0.25)
+                        ▼   懒创建 shape.fx = { flash: 0.25, flashMax: 0.25 }
+                    （下一帧起）updateShapes(dt)
+                        ▼   遍历到该 shape，调 updateInstanceFx(shape, dt)
+                    updateInstanceFx(shape, dt)        —— 读 flash，逐帧 flash -= dt，归 0 时 shape.fx = null
+                        ▼
+                    drawShape(shape) → applyInstanceFx(ctx, shape)   —— 读 flash / flashMax，算 alpha 画白闪
+
+                shape 一路都是 checkCollisions/updateShapes/drawShape 遍历容器时传入的当前实体引用（同一块内存，谁写谁读都是它）；
+                0.25、dt 是调用方给的；
+                flash/flashMax 则是 setHitFx 自己创建、后面两个函数共享读写。
+                数据挂在对象上在函数间"接力"，靠的就是"对象是引用类型"这一条。
+
+            3. 为什么置 null 而不是 delete（这个我现在也没看懂）（又好像有点儿懂了）
+                - 性能：避免 V8 的对象形状退化（hidden class 脱优化）
+                - 性能：避免 V8 的对象形状退化（hidden class 脱优化）
+                - delete 会留坑，标记为 deletion 后会走更慢的查询路径，改变行为代码。
+                delete 改的是"有哪些属性"，null 改的是"属性的值"。 临时特效要清的是值，用 null 对路且更快。
+
+            4. 正序 splice 为什么漏检
+                MAX_SHAPES 的淘汰发生在 createShape（shift 删最旧的），跟这里无关。
+                碰撞漏检的根因是 splice 会让后面元素前移，而 i++ 不会回头。
+
+                删掉 index 0 后，原来的 B（index 1）变成新的 index 0；
+                可循环指针 i++ 已经指向 1，于是新的 index 0（即 B）被直接跳过。删掉的元素越多，漏得越多。
+                删当前及之后的元素，只会影响"比当前大"的索引；
+                而倒序的指针只往小的走，所以那些被前移的元素本就在身后、不会再访问，安全。
+
+                结论：只要循环体内用 splice 原地删除，就必须倒序遍历。
+                （若改用 filter 产生新数组则不存在这个问题，但碰撞场景要在同一趟里结算分数、生成粒子，原地删更直接）
+
+            5. updateParticles 里的 p 从哪来
+                p 不是外部定义的公共变量，也不是 dt 那样的传参——它是 数组方法回调的参数，由 particles 数组"喂"进来，
+                代表"当前正在遍历的那一个粒子对象"。
+
+                机制：forEach(回调) 会把数组每一个元素依次作为第一个实参传给你写的那个箭头函数。
+                元素一进来时 p 指向它，元素二进来时 p 指向新的，不用声明 p、也不用传 p，forEach/filter 会自动完成"取一个、塞给 p"。
+                p 只是 particle 的缩写，你换成 x =>、item => 都行，作用域只在括号里。
+                总结：dt 是"每次调用传进来的"，p 是"每次循环由遍历方法自动传进来的"，两者层级不同。
+
+            6. filter() 的作用
+                .filter(fn) 遍历数组，把每个元素传给 fn 做判断，返回一个只含"使 fn 返回真值"元素的新数组——它不修改原数组，是"筛选"。
+                    particles = particles.filter(p => p.life > 0);
+                对每个粒子 p，执行 p.life > 0；寿命 > 0（还活着）→ 保留进新数组；life <= 0（已消亡）→ 被丢弃。
+                最后把筛选结果赋回 particles，于是死亡粒子被批量清除。
+
+                要点：
+                    - 产生新数组，不改原数组（particles/shapes 要声明成 let ——要用新数组重新赋值变量）。
+                    - 判断函数返回的是布尔/真值，p.life > 0 这个比较本身就是 true/false。
+                    - 长度 ≤ 原数组，元素顺序不变。
+
+                与 splice 是两种删除思路：
+                    splice 原地删、适合"遍历中精确删单个"；
+                    filter 整批重建、适合"按条件一次性清理"。
+                    updateParticles/updateShapes 用 filter 收尾清理寿命耗尽的，
+                    checkCollisions 用 splice 在遍历中即时移除被摧毁的。
+
+            总结：
+                JS 里对象是引用、可动态扩展（Q2、Q3），
+                数组方法靠"把元素自动传给你的回调"来工作（Q5、Q6），
+                一旦遍历中修改数组结构就要小心索引（Q4），
+                把归一化公式当契约来维护（Q1）。
+
+        4. 渲染层
+            - draw() — 一帧的绘制总调度，无参数。
+                顺序即层级：
+                    清屏画背景 → shapes.forEach(drawShape) → drawParticles() → drawPlayer()。
+                这个顺序决定了"飞船永远在最上层"。
+
+            - drawShape(shape) — 绘制单个图形，shape 为实体对象。
+                流程是：
+                    save
+                    → translate/rotate
+                    → buildShapePath 建路径
+                    → applyShapeEffects("pre")（设发光状态）
+                    → stroke 描边主体（不填充）
+                    → applyShapeEffects("post")（双层轮廓）
+                    → applyInstanceFx（受击白闪）
+                    → restore。
+
+            - buildShapePath(ctx, sides, radius) — 只负责构建多边形路径，不描边不填充。
+                ctx 是绘图上下文，sides 边数，radius 外接圆半径。
+                抽出来的意义是：
+                    beginPath 一次，后续 stroke/fill 复用同一条路径，也供实例特效共用。
+
+            - applyShapeEffects(ctx, shape, gameTime, stage) — 特效编排器。
+                参数	        作用
+                ctx	        绘图上下文
+                shape	    当前实体，用于查 shapeEffects[shape.type]
+                gameTime	全局累计时间，传给需要动画的效果
+                stage	    执行阶段，"pre" 在描边前（设状态类），"post" 在描边后（绘制类）
+                未登记的类型（normal / drift）直接返回，一个分支都不走。
+
+            三个效果函数（签名统一 (ctx, shape, opts, gameTime?)）
+                - fxPulseGlow(ctx, shape, opts, gameTime) —
+                    用 sin(gameTime * speed + shape.phase) 振荡 shadowBlur，opts.base 是基础模糊、opts.amp 是振幅。
+                    只改状态不绘制，所以必须登记在 pre。
+                - fxDoubleOutline(ctx, shape, opts) —
+                    同一路径描两次，先粗淡后细亮，opts.width 为内圈线宽、opts.color 为内圈颜色。
+                - fxOutline(ctx, shape, opts) —
+                    单层描边，目前未被任何类型登记，作为备用效果保留（IDE 的 unused 提示即来源于此）。
+
+            - applyInstanceFx(ctx, shape) — 渲染实例级特效，只读 shape.fx。
+                霓虹版用白色加粗描边实现白闪（而不是填充），并叠加随渐隐衰减的白色光晕，因此不会违背"内部不填充"的风格。
+
+            - drawParticles() / drawPlayer() — 无参数，各自遍历全局容器画短线/画飞船，globalAlpha 按 life/maxLife 渐隐。
+
+        5. 循环层
+            - loop(timestamp) — requestAnimationFrame 的回调。
+                timestamp 是浏览器提供的高精度时间戳（毫秒）。
+                函数内算 dt = (timestamp - last) / 1000 并钳制上限（防止切后台回来 dt 巨大导致瞬移），
+                然后 update(dt) → draw() → 再次 requestAnimationFrame(loop)。
+
+
+
+
+
+
+
+
+
+
+
 
 
 
