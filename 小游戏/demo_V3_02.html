@@ -99,6 +99,23 @@
         { type: "rare",     label: "稀有八角", sides: 8, radius: 38, hp: 1, score: 100, weight: 4 }
     ];
 
+    // 粒子数量归一化区间
+    // 取 shapeTypes 中 radius 的最小/最大值作为 t 的归一化端点，
+    // 这样调整任一类型的 radius 后，粒子数量分布会自动重排，不会出现饱和。
+    const radiusRange = (() => {
+        let min = Infinity;
+        let max = -Infinity;
+        for (const cfg of shapeTypes) {
+            if (cfg.radius < min) min = cfg.radius;
+            if (cfg.radius > max) max = cfg.radius;
+        }
+        return { min, max };
+    })();
+
+    // 粒子数量上下限（与归一化区间解耦，想调爆点规模只改这两个数）
+    const PARTICLE_COUNT_MIN = 8;
+    const PARTICLE_COUNT_MAX = 24;
+
     const shapeTypeMap = {};
     for (const cfg of shapeTypes) shapeTypeMap[cfg.type] = cfg;
 
@@ -244,9 +261,13 @@
     }
 
     function createParticles(x, y, color, radius = 20) {
-        // 粒子数量与图形规模挂钩：radius 14→8 个，26→20 个
-        const t = Math.max(0, Math.min(1, (radius - 20) / (38 - 20)));
-        const count = Math.round(8 + t * 16);
+        // 粒子数量与图形规模挂钩：radius = min → 8 个，radius = max → 24 个
+        // 区间端点来自 radiusRange（自动派生自 shapeTypes），无需手动同步
+        const span = radiusRange.max - radiusRange.min;
+        const t = span > 0
+            ? Math.max(0, Math.min(1, (radius - radiusRange.min) / span))
+            : 0;
+        const count = Math.round(PARTICLE_COUNT_MIN + t * (PARTICLE_COUNT_MAX - PARTICLE_COUNT_MIN));
 
         for (let i = 0; i < count; i++) {
             const angle = random(0, Math.PI * 2);
@@ -262,6 +283,11 @@
                 maxLife: life,
                 color
             });
+
+            // 超出上限时裁掉最旧的粒子
+            if (particles.length > MAX_PARTICLES) {
+                particles.splice(0, particles.length - MAX_PARTICLES);
+            }
         }
 
         // 超出上限时裁掉最旧的粒子
