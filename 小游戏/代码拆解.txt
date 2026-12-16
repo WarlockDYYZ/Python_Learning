@@ -370,10 +370,23 @@
                 函数内算 dt = (timestamp - last) / 1000 并钳制上限（防止切后台回来 dt 巨大导致瞬移），
                 然后 update(dt) → draw() → 再次 requestAnimationFrame(loop)。
 
-
-
-
-
+        关于后两层的问题：
+            1. fx / flash / flashMax 是什么时候被加到对象上的
+                JS 与 Java/C# 最大的思维差异：对象不需要预先声明全部字段，属性可以在任意时刻贴上去。
+                createShape push 的对象里确实没有 fx。它是在这一行首次诞生的：
+                    function setHitFx(shape, duration = 0.25) {
+                        if (!shape.fx) shape.fx = {};        // ← 属性 fx 在这一刻被创建
+                        shape.fx.flash = duration;           // ← 属性 flash 在这一刻被创建
+                        shape.fx.flashMax = duration;        // ← 属性 flashMax 在这一刻被创建
+                    }
+                懒创建三步：
+                    - if (!shape.fx)：首次调用时 shape.fx 是 undefined（读取不存在的属性返回 undefined，不报错），取反为 true；
+                    - shape.fx = {}：给 shape 新增属性 fx，值为空对象；
+                    - 后两行往这个空对象里再加 flash、flashMax。
+                    所以这三个属性都不是"实体创建时"有的，而是第一次命中且未摧毁时由 setHitFx 现场贴上的。
+                    第二次命中时 shape.fx 已存在，跳过创建，只更新值。
+                    shape.fx 是属性访问，不存在返回 undefined；而 gameTime 是裸标识符，没有声明就抛 ReferenceError。
+                    这就是为什么 gameTime 会让主循环死掉，而 shape.fx 不会。
 
 
 
