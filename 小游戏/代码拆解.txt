@@ -387,8 +387,22 @@
                     第二次命中时 shape.fx 已存在，跳过创建，只更新值。
                     shape.fx 是属性访问，不存在返回 undefined；而 gameTime 是裸标识符，没有声明就抛 ReferenceError。
                     这就是为什么 gameTime 会让主循环死掉，而 shape.fx 不会。
-
-
+                三个函数的引用与参数接力（写 → 衰减 → 读）：
+                    checkCollisions（逻辑层写）
+                        │ 命中 && shape.hp > 0
+                        ▼
+                    setHitFx(shape, 0.25)
+                        │ 懒创建 shape.fx = { flash: 0.25, flashMax: 0.25 }
+                        ▼
+                    updateShapes(dt) → updateInstanceFx(shape, dt)
+                        │ 读 flash，逐帧 flash -= dt；归 0 时 shape.fx = null
+                        ▼
+                    drawShape(shape) → applyInstanceFx(ctx, shape)
+                        读 flash / flashMax，算 alpha 画白闪
+                    shape 一路都是各函数遍历容器时传入的同一个实体引用（同一块内存，谁写谁读都是它）；0.25 是 checkCollisions 给的调用实参；
+                    dt 是 loop 算好经 update 传下来的帧间隔；flash/flashMax 则由 setHitFx 自己创建、后两个函数共享读写。
+                    数据挂在对象上跨函数"接力"，靠的就是"对象是引用类型"。
+                    规则：只有逻辑层写 fx，渲染层只读 fx；用完置 null，不使其成为实体上的永久包袱。
 
 
 
