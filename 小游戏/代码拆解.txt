@@ -171,7 +171,8 @@
     requestAnimationFrame(loop)
 
 
-一、函数职责
+函数功能及代码引用逻辑
+    一、函数职责
         数据层  shapeTypes / shapeTypeMap / shapeColors / shapeEffects / player / keys / shapes / particles
         工具层  random  randomInt  pickShapeType
         生成层  createShape  createParticles  setHitFx
@@ -370,48 +371,157 @@
                 函数内算 dt = (timestamp - last) / 1000 并钳制上限（防止切后台回来 dt 巨大导致瞬移），
                 然后 update(dt) → draw() → 再次 requestAnimationFrame(loop)。
 
-        关于后两层的问题：
-            1. fx / flash / flashMax 是什么时候被加到对象上的
-                JS 与 Java/C# 最大的思维差异：对象不需要预先声明全部字段，属性可以在任意时刻贴上去。
-                createShape push 的对象里确实没有 fx。它是在这一行首次诞生的：
-                    function setHitFx(shape, duration = 0.25) {
-                        if (!shape.fx) shape.fx = {};        // ← 属性 fx 在这一刻被创建
-                        shape.fx.flash = duration;           // ← 属性 flash 在这一刻被创建
-                        shape.fx.flashMax = duration;        // ← 属性 flashMax 在这一刻被创建
-                    }
-                懒创建三步：
-                    - if (!shape.fx)：首次调用时 shape.fx 是 undefined（读取不存在的属性返回 undefined，不报错），取反为 true；
-                    - shape.fx = {}：给 shape 新增属性 fx，值为空对象；
-                    - 后两行往这个空对象里再加 flash、flashMax。
-                    所以这三个属性都不是"实体创建时"有的，而是第一次命中且未摧毁时由 setHitFx 现场贴上的。
-                    第二次命中时 shape.fx 已存在，跳过创建，只更新值。
-                    shape.fx 是属性访问，不存在返回 undefined；而 gameTime 是裸标识符，没有声明就抛 ReferenceError。
-                    这就是为什么 gameTime 会让主循环死掉，而 shape.fx 不会。
-                三个函数的引用与参数接力（写 → 衰减 → 读）：
-                    checkCollisions（逻辑层写）
-                        │ 命中 && shape.hp > 0
-                        ▼
-                    setHitFx(shape, 0.25)
-                        │ 懒创建 shape.fx = { flash: 0.25, flashMax: 0.25 }
-                        ▼
-                    updateShapes(dt) → updateInstanceFx(shape, dt)
-                        │ 读 flash，逐帧 flash -= dt；归 0 时 shape.fx = null
-                        ▼
-                    drawShape(shape) → applyInstanceFx(ctx, shape)
-                        读 flash / flashMax，算 alpha 画白闪
-                    shape 一路都是各函数遍历容器时传入的同一个实体引用（同一块内存，谁写谁读都是它）；0.25 是 checkCollisions 给的调用实参；
-                    dt 是 loop 算好经 update 传下来的帧间隔；flash/flashMax 则由 setHitFx 自己创建、后两个函数共享读写。
-                    数据挂在对象上跨函数"接力"，靠的就是"对象是引用类型"。
-                    规则：只有逻辑层写 fx，渲染层只读 fx；用完置 null，不使其成为实体上的永久包袱。
+
+    三、函数间引用逻辑
+        1. 完整调用树（一帧的生命周期）
+            loop(timestamp)
+                ├ dt = (timestamp - last) / 1000
+                ├ update(dt)
+                │   ├ gameTime += dt
+                │   ├ updatePlayer(dt)                      ← 读 keys，写 player
+                │   ├ updateShapes(dt)                      ← 遍历 shapes
+                │   │   └ updateInstanceFx(shape, dt)       ← 衰减 fx，结束置 null
+                │   ├ checkCollisions()                     ← 倒序遍历 shapes
+                │   │   ├ setHitFx(shape, 0.25)   （hp > 0 分支）
+                │   │   ├ createParticles(x, y, color, r) （未摧毁：小爆点 / 摧毁：完整爆点）
+                │   │   └ shapes.splice(i, 1) （摧毁时移除）
+                │   ├ updateParticles(dt)                   ← 遍历 particles
+                │   └ createShape()                         ← 定时触发
+                │       └ pickShapeType()                   ← 读 shapeTypes 加权抽样
+                └ draw()
+                    ├ clearRect / fillRect（背景）
+                    ├ shapes.forEach(drawShape)
+                    │   ├ shapeTypeMap[shape.type]          ← 查配置
+                    │   ├ buildShapePath(ctx, sides, radius)
+                    │   ├ applyShapeEffects(ctx, shape, gameTime, "pre")
+                    │   │   └ fxPulseGlow(...)              ← 仅 rare 登记
+                    │   ├ ctx.stroke() 主体霓虹描边
+                    │   ├ applyShapeEffects(ctx, shape, gameTime, "post")
+                    │   │   └ fxDoubleOutline(...)          ← splitter / armor / rare
+                    │   └ applyInstanceFx(ctx, shape)       ← 读 shape.fx
+                    ├ drawParticles()
+                    └ drawPlayer()
+
+        2. 三条关键链路
+            - 碰撞链路（写 → 读）
+                checkCollisions 是唯一的"逻辑写点"：它改 hp、score、调 setHitFx 写 shape.fx、调 createParticles 往
+                particles 里塞数据、splice 移除实体。
+                而 drawShape / drawParticles 只读不写。
+                "逻辑层写、渲染层读"的单向约定，是 fx 架构不出乱子的前提。
+
+            - 特效双轨制
+                类型级：shapeEffects[shape.type] → applyShapeEffects 按 stage 分派 → 具体 fx* 函数。
+                    恒定生效，配置驱动，加特效不改 drawShape。
+                实例级：shape.fx → setHitFx 写、updateInstanceFx 衰减、applyInstanceFx 读。
+                    运行时临时状态，与类型无关。
+                两者在 drawShape 里汇合，类型级先、实例级后，保证白闪盖在描边之上。
+
+            - 配置驱动链路
+                shapeTypes → pickShapeType() → createShape() 写入实体字段
+                → shapeTypeMap 供 drawShape 反查 sides
+                → shapeEffects 按 type 决定视觉。
+                新增一种敌人只需往 shapeTypes 加一行（可选地在 shapeEffects 登记特效），更新与渲染函数一行都不改。
+
+        3. 数据流视角，状态持有者
+            容器	            写入者	                            读取者
+            shapes	c       reateShape（push/shift）、	        updateShapes、checkCollisions、draw
+                            checkCollisions（splice）、
+                            updateShapes（filter）
+            particles	    createParticles、updateParticles	updateParticles、drawParticles
+            shape.fx	    setHitFx、updateInstanceFx	        applyInstanceFx
+            player / keys	事件监听、updatePlayer	            drawPlayer、checkCollisions
+            gameTime	    update	                            drawShape → applyShapeEffects → fxPulseGlow
+
+
+    四、几个值得记住的耦合点
+        - gameTime 必须在顶层声明并在 update 里累加。
+            它是 fxPulseGlow 的时钟，缺失会抛 ReferenceError 并让主循环死在第一帧（就是你遇到的"全黑"）。
+        - shape.type 必须存在于 shapeTypeMap 和 shapeEffects 的键空间里。
+            若实体缺 type，drawShape 会走兜底配置、特效永远不触发。
+        - applyShapeEffects 的 stage 语义不可乱序。fxPulseGlow 只设状态，必须在描边前执行；描边类效果必须在描边后。
+        - ctx.save()/restore() 是特效隔离的护栏。
+            shadowBlur、globalAlpha、lineWidth 都是绘图状态，不隔离会污染飞船和粒子。
+        - fxOutline 当前未被调用，属于备用能力。
 
 
 
 
 
 
+        2. 所有涉及 ctx 的函数
+            分两类：显式接收 ctx 形参的（可复用、便于测试），和直接使用模块级 ctx 的（顶层绘制入口）。
+            显式接收 ctx 的函数：
+                - buildShapePath(ctx, sides, radius)：
+                    ctx 绘图上下文；sides 边数；radius 外接圆半径
+                    只构建多边形路径（beginPath/moveTo/lineTo/closePath），不描边不填充，供后续 stroke/fill 复用同一条路径
+                - applyShapeEffects(ctx, shape, gameTime, stage)：
+                    ctx；shape 当前实体（用于查 shapeEffects[shape.type]）；gameTime 全局累计时间；stage 执行阶段 "pre"/"post"
+                    特效编排器：按类型查登记表，只执行 stage 匹配的项；未登记类型直接返回
+                - fxPulseGlow(ctx, shape, opts, gameTime)：
+                    opts.base 基础模糊、opts.amp 振幅、opts.speed 速度；gameTime 驱动振荡
+                    用 sin(gameTime*speed + shape.phase) 振荡 shadowBlur/shadowColor。只改状态不绘制，故必须登记在 pre
+                - fxDoubleOutline(ctx, shape, opts)
+                    opts.width 内圈线宽、opts.color 内圈颜色：
+                    同一路径描两次：先粗淡外圈、后细亮内圈，形成层次轮廓
+                - fxOutline(ctx, shape, opts)：
+                    opts.width、opts.color
+                    单层描边（含 lineJoin = "round" 防锐角尖刺）。当前无类型登记，属备用工具
+                - applyInstanceFx(ctx, shape)：
+                    shape 当前实体，只读 shape.fx
+                    渲染实例级特效：霓虹版用白色加粗描边 + 随渐隐衰减的白色光晕实现受击白闪，不填充内部
+            使用模块级 ctx 的函数：
+                函数	                参数	            功能
+                drawShape(shape)	shape 实体对象	单图形绘制编排：save → translate/rotate → 建路径
+                                                    → pre 特效 → 霓虹描边主体 → post 特效 → 实例特效 → restore
+                draw()	            无	            一帧绘制总调度：清屏画背景 → 遍历 drawShape → drawParticles
+                                                    → drawPlayer（顺序即层级）
+                drawParticles()	    无	            遍历 particles，画短线并沿速度方向拖尾，globalAlpha 按 life/maxLife 渐隐
+                drawPlayer()	    无	            用 ctx 画飞船（霓虹线条三角形 + 发光）
 
+            为什么有的传 ctx、有的不传？
+                drawShape 及以下层级需要"知道画到哪"，把 ctx 显式传下去能让这些函数不依赖全局变量、方便以后换离屏 canvas 或做单元测试；
+                draw()/drawPlayer() 这类顶层入口直接闭包引用模块级 ctx，减少样板代码。规律是越靠近底层越显式传参。
+            注意：
+                ctx 上被这些函数改动的绘图状态：
+                    shadowColor、shadowBlur、lineWidth、lineJoin、strokeStyle、fillStyle、globalAlpha、transform。
+                它们都是持久状态，所以 drawShape 必须用 save()/restore() 成对包裹，否则特效会污染飞船和粒子。
 
+        3. loop 用 requestAnimationFrame 回调的意义
+            function loop(timestamp) {
+                const dt = Math.min((timestamp - last) / 1000, 0.05);
+                last = timestamp;
+                update(dt);
+                draw();
+                requestAnimationFrame(loop);   // 自递归，形成循环
+            }
+            四层意义：
+                - 节奏与显示器刷新对齐
+                    rAF 由浏览器在下一次重绘之前调用回调，间隔跟随刷新率（常见 60Hz ≈ 16.7ms，高刷屏更短）。
+                    这保证"计算—绘制"发生在浏览器真正要合成的时刻，避免画面撕裂和无效绘制。
+                - 比 setInterval 更可靠
+                    setInterval(fn, 16) 是固定墙钟间隔，与重绘不同步，回调被阻塞时会积压、漂移，还会在页面不可见时继续跑；
+                    rAF 在标签页隐藏/窗口最小化时自动暂停，省电省资源。
+                - timestamp 让运动与帧率无关。
+                    回调收到的 timestamp 是浏览器的高精度时间戳（毫秒）。
+                    用它算 dt，所有位移都写成 速度 * dt，这样 60Hz 和 144Hz 屏幕上飞船速度一致
+                    ——如果按"每帧固定加 5 像素"写，高刷屏上游戏会直接加速。
+                - 必须自递归注册
+                    rAF 是一次性的，回调执行完就结束，所以要靠 loop 末尾再调 requestAnimationFrame(loop) 才形成循环。
+            必要防御：
+                dt 要钳制上限（如 0.05s）。
+                切后台再回来时 timestamp 可能跳了几秒，dt 巨大会让图形瞬移、碰撞漏检，钳制后表现为"暂停期间世界静止"，符合直觉。
 
+        4. 关于 shapeEffects
+            const list = shapeEffects[shape.type];   // 方括号里是"变量算出来的键名"
+
+            约束	                                    强度	    违反后果
+            shape.type 必须存在于 shapeTypeMap 的键中	硬性	    drawShape 取不到 cfg，走兜底 shapeTypes[0]，
+                                                            所有图形画成三角、sides 错误
+            想要特效的类型应登记在 shapeEffects 的键中	可选	    不登记 = 完全无特效（normal/drift 正是靠"不登记"来表达这一点）
+
+            补充机制：
+                对象字面量的键会自动转成字符串，所以 shapeEffects["rare"] 与 shapeEffects.rare 等价；
+                而 shapeEffects[shape.type] 这种写法允许键名来自变量，正是配置驱动能成立的关键。
 
 
 
