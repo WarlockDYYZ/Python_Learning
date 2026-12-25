@@ -1,0 +1,188 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>敦煌纹样生成器 · 荧光几何版</title><style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background:#1a1a1a; color:#E8E4D9; font-family:"Microsoft YaHei",sans-serif;
+    display:flex; flex-direction:column; align-items:center; padding:20px; min-height:100vh; }
+  h1 { font-size:18px; font-weight:normal; letter-spacing:2px; margin-bottom:16px; color:#C9A24B; }
+  #stage { border:1px solid #3a3a3a; background:#0d0d0d; cursor:crosshair; }
+  .panel { display:flex; gap:12px; margin-top:16px; flex-wrap:wrap; justify-content:center; max-width:960px; }
+  button { background:#2a2a2a; border:1px solid #444; color:#E8E4D9; padding:8px 16px; cursor:pointer; font-size:13px; transition:all .2s; }
+  button:hover { background:#3a3a3a; border-color:#C9A24B; }
+  button.active { background:#C9A24B; color:#1a1a1a; border-color:#C9A24B; }
+  .palette { display:flex; gap:6px; margin-top:12px; align-items:center; }
+  .swatch { width:32px; height:32px; border:1px solid #555; position:relative; }
+  .swatch span { position:absolute; bottom:-18px; left:50%; transform:translateX(-50%); font-size:10px; color:#888; white-space:nowrap; }
+  .hint { margin-top:24px; font-size:12px; color:#666; text-align:center; line-height:1.8; }
+  .hint code { color:#C9A24B; background:#2a2a2a; padding:1px 5px; }
+</style></head><body>
+<h1>敦煌纹样生成器 · 荧光几何版</h1>
+<canvas id="stage" width="960" height="540"></canvas>
+<div class="panel" id="patternBtns">
+  <button data-p="0" class="active">忍冬纹</button>
+  <button data-p="1">联珠纹</button>
+  <button data-p="2">宝相花</button>
+  <button data-p="3">火焰纹</button>
+  <button data-p="4">三兔共耳</button>
+  <button data-p="5">区块流送演示</button>
+</div>
+<div class="panel" id="schemeBtns">
+  <button data-s="0" class="active">盛唐华丽</button>
+  <button data-s="1">北朝质朴</button>
+  <button data-s="2">晚唐残损</button>
+</div>
+<div class="palette" id="palette"></div>
+<div class="hint">点击切换纹样与配色 · 区块流送模式下按 <code>WASD</code> 移动相机，观察确定性生成<br>同一区块坐标永远生成相同纹样，折返时内容完全一致</div>
+<script>
+// 一、敦煌矿物颜料色板
+const PALETTE = { 石青:'#2E5E8C', 石绿:'#5B8C5A', 朱砂:'#B03A2E', 土红:'#A0522D',
+  赭石:'#8B5A2B', 铅白:'#E8E4D9', 蛤粉:'#F0EBE0', 墨黑:'#2B2B2B', 泥底:'#C9B896',
+  金箔:'#C9A24B', 氧化暗底:'#3D3529' };
+const SCHEMES = [
+  { name:'盛唐华丽', main:'#2E5E8C', sub:'#B03A2E', accent:'#C9A24B', bg:'#C9B896' },
+  { name:'北朝质朴', main:'#A0522D', sub:'#2B2B2B', accent:'#E8E4D9', bg:'#8B5A2B' },
+  { name:'晚唐残损', main:'#5B8C5A', sub:'#8B5A2B', accent:'#B03A2E', bg:'#3D3529' } ];
+
+// 二、确定性 PRNG
+function mulberry32(a){ return function(){ a|=0; a=a+0x6D2B79F5|0;
+  let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t;
+  return ((t^t>>>14)>>>0)/4294967296; }; }
+function chunkSeed(cx,cy){ let h=2166136261;
+  h=Math.imul(h^(cx&0xffff),16777619); h=Math.imul(h^(cy&0xffff),16777619);
+  h^=h>>>13; return h>>>0; }
+
+// 三、通用霓虹发光渲染
+function drawNeon(ctx,drawFn,color,glowSize=12){
+  ctx.save(); ctx.shadowColor=color; ctx.shadowBlur=glowSize;
+  ctx.strokeStyle=color; ctx.lineWidth=2; drawFn(ctx);
+  ctx.shadowBlur=glowSize*0.5; ctx.strokeStyle='#FFFFFF'; ctx.lineWidth=0.8; drawFn(ctx);
+  ctx.restore();
+}
+
+// 四、几何化纹样生成器
+function drawHoneysuckle(ctx,x,y,length,amp,period){ ctx.beginPath();
+  for(let i=0;i<=length;i+=2){ const t=i/length;
+    const wave=Math.sin(t*period*Math.PI*2)*amp;
+    const curl=Math.sin(t*period*Math.PI*4)*amp*0.3;
+    const px=x+i,py=y+wave+curl; i===0?ctx.moveTo(px,py):ctx.lineTo(px,py); }
+  ctx.stroke(); }
+function drawPearlChain(ctx,cx,cy,radius,count,beadR){
+  for(let i=0;i<count;i++){ const angle=(i/count)*Math.PI*2;
+    const px=cx+Math.cos(angle)*radius, py=cy+Math.sin(angle)*radius;
+    ctx.beginPath(); ctx.arc(px,py,beadR,0,Math.PI*2); ctx.fill();
+    if(i>0){ const pa=((i-1)/count)*Math.PI*2; ctx.beginPath();
+      ctx.moveTo(cx+Math.cos(pa)*radius,cy+Math.sin(pa)*radius); ctx.lineTo(px,py); ctx.stroke(); } } }
+function drawBaohua(ctx,cx,cy,petals,layers,radii,color){
+  for(let l=0;l<layers;l++){ const r=radii[l]; ctx.save(); ctx.translate(cx,cy);
+    for(let i=0;i<petals;i++){ ctx.rotate((Math.PI*2)/petals); ctx.beginPath();
+      ctx.moveTo(0,0); ctx.lineTo(r*0.3,r*0.5); ctx.lineTo(0,r); ctx.lineTo(-r*0.3,r*0.5);
+      ctx.closePath(); ctx.fillStyle=color; ctx.globalAlpha=0.5+l*0.15; ctx.fill(); }
+    ctx.restore(); } }
+function drawFlame(ctx,cx,cy,flames,h,rng){
+  for(let f=0;f<flames;f++){ const baseAngle=(f/flames)*Math.PI*2;
+    ctx.save(); ctx.translate(cx,cy); ctx.rotate(baseAngle); ctx.beginPath();
+    const j=(rng()-0.5)*h*0.2; ctx.moveTo(0,0);
+    ctx.lineTo(h*0.2+j,h*0.4); ctx.lineTo(-h*0.1+j,h*0.7); ctx.lineTo(0,h);
+    ctx.lineTo(h*0.15,h*0.6); ctx.lineTo(-h*0.05,h*0.3); ctx.closePath(); ctx.fill();
+    ctx.restore(); } }
+function drawThreeRabbits(ctx,cx,cy,r){ ctx.save(); ctx.translate(cx,cy);
+  for(let i=0;i<3;i++){ ctx.rotate((Math.PI*2)/3); ctx.beginPath();
+    ctx.moveTo(0,-r); ctx.lineTo(r*0.15,-r*0.6); ctx.lineTo(-r*0.15,-r*0.6);
+    ctx.closePath(); ctx.fill(); ctx.beginPath();
+    ctx.arc(r*0.4,0,r*0.35,0,Math.PI*2); ctx.stroke(); } ctx.restore(); }
+
+// 五、主渲染（单纹样）
+const canvas=document.getElementById('stage');
+const ctx=canvas.getContext('2d');
+let currentPattern=0, currentScheme=0, time=0;
+function renderSinglePattern(){
+  const s=SCHEMES[currentScheme];
+  ctx.fillStyle='#0d0d0d'; ctx.fillRect(0,0,canvas.width,canvas.height);
+  const cx=canvas.width/2, cy=canvas.height/2;
+  switch(currentPattern){
+    case 0: for(let row=0;row<5;row++){ const y=100+row*90;
+        drawNeon(ctx,c=>drawHoneysuckle(c,60,y,840,25+row*5,4+row),s.main,15); } break;
+    case 1: drawNeon(ctx,c=>drawPearlChain(c,cx,cy,180,16,8),s.accent,12);
+        drawNeon(ctx,c=>drawPearlChain(c,cx,cy,120,12,6),s.main,10);
+        drawNeon(ctx,c=>drawPearlChain(c,cx,cy,60,8,4),s.sub,8); break;
+    case 2: drawNeon(ctx,c=>drawBaohua(c,cx,cy,12,4,[200,150,100,50],s.main),s.main,20);
+        drawNeon(ctx,c=>drawBaohua(c,cx,cy,8,1,[40],s.accent),s.accent,25); break;
+    case 3: drawNeon(ctx,c=>{c.fillStyle=s.sub; drawFlame(c,cx,cy,16,220,mulberry32(999));},s.sub,25);
+        drawNeon(ctx,c=>{c.fillStyle=s.accent; drawFlame(c,cx,cy,10,140,mulberry32(777));},s.accent,20); break;
+    case 4: drawNeon(ctx,c=>drawThreeRabbits(c,cx,cy,150),s.accent,20); break;
+  }
+}
+
+// 六、区块流送演示（相机 + 确定性生成纹样）
+const CHUNK=270; // 一个区块像素边长
+const cam={x:0,y:0};
+const keys={};
+addEventListener('keydown',e=>keys[e.key.toLowerCase()]=true);
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+
+// 根据区块坐标生成该区块的装饰（完全确定）
+function renderChunk(cx,cy,s){
+  const seed=chunkSeed(cx,cy), rng=mulberry32(seed);
+  const ox=cx*CHUNK-cam.x+canvas.width/2, oy=cy*CHUNK-cam.y+canvas.height/2;
+  const type=Math.floor(rng()*5);
+  const scheme=SCHEMES[Math.floor(rng()*3)];
+  ctx.save();
+  ctx.beginPath(); ctx.rect(ox,oy,CHUNK,CHUNK); ctx.clip();
+  const mcx=ox+CHUNK/2, mcy=oy+CHUNK/2;
+  const amp=20+rng()*20, rot=rng()*Math.PI*2;
+  if(type===0){ drawNeon(ctx,c=>{c.save();c.translate(mcx,0);c.rotate(rot*0.1);
+      drawHoneysuckle(c,-CHUNK/2,0,CHUNK,amp,3);c.restore();},scheme.main,10); }
+  else if(type===1){ drawNeon(ctx,c=>drawPearlChain(c,mcx,mcy,80+rng()*40,10+Math.floor(rng()*8),5),scheme.accent,10); }
+  else if(type===2){ const p=6+Math.floor(rng()*7);
+    drawNeon(ctx,c=>drawBaohua(c,mcx,mcy,p,3,[90,60,30],scheme.main),scheme.main,14); }
+  else if(type===3){ drawNeon(ctx,c=>{c.fillStyle=scheme.sub;
+      drawFlame(c,mcx,mcy,8+Math.floor(rng()*8),90+rng()*50,mulberry32(seed));},scheme.sub,18); }
+  else { drawNeon(ctx,c=>drawThreeRabbits(c,mcx,mcy,50+rng()*20),scheme.accent,14); }
+  ctx.restore();
+  // 区块边框与坐标标签
+  ctx.strokeStyle='rgba(200,200,200,0.18)'; ctx.lineWidth=1;
+  ctx.strokeRect(ox,oy,CHUNK,CHUNK);
+  ctx.fillStyle='rgba(233,228,217,0.5)'; ctx.font='12px monospace';
+  ctx.fillText(`[${cx}, ${cy}]`, ox+6, oy+18);
+}
+function renderStreaming(){
+  ctx.fillStyle='#0d0d0d'; ctx.fillRect(0,0,canvas.width,canvas.height);
+  const s=SCHEMES[currentScheme];
+  // 相机：WASD 移动
+  const sp=4;
+  if(keys['w'])cam.y-=sp; if(keys['s'])cam.y+=sp;
+  if(keys['a'])cam.x-=sp; if(keys['d'])cam.x+=sp;
+  // 相机中心所在区块为原点，覆盖 3×3
+  const ccx=Math.floor(cam.x/CHUNK), ccy=Math.floor(cam.y/CHUNK);
+  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+    renderChunk(ccx+dx,ccy+dy,s); }
+  // 死区示意（中心虚线框）
+  ctx.setLineDash([6,6]); ctx.strokeStyle='rgba(91,140,90,0.7)'; ctx.lineWidth=1.5;
+  ctx.strokeRect(canvas.width/2-160,canvas.height/2-80,320,160); ctx.setLineDash([]);
+  // 玩家（相机中心）
+  ctx.fillStyle='#5B8C5A'; ctx.shadowColor='#5B8C5A'; ctx.shadowBlur=15;
+  ctx.beginPath(); ctx.arc(canvas.width/2,canvas.height/2,7,0,Math.PI*2); ctx.fill();
+  ctx.shadowBlur=0;
+}
+
+// 七、渲染循环
+function loop(){ time++;
+  if(currentPattern===5) renderStreaming(); else renderSinglePattern();
+  requestAnimationFrame(loop); }
+
+// 八、事件绑定
+const patternBtns=document.getElementById('patternBtns');
+patternBtns.addEventListener('click',e=>{ if(e.target.dataset.p===undefined)return;
+  [...patternBtns.children].forEach(b=>b.classList.remove('active'));
+  e.target.classList.add('active'); currentPattern=+e.target.dataset.p; });
+const schemeBtns=document.getElementById('schemeBtns');
+schemeBtns.addEventListener('click',e=>{ if(e.target.dataset.s===undefined)return;
+  [...schemeBtns.children].forEach(b=>b.classList.remove('active'));
+  e.target.classList.add('active'); currentScheme=+e.target.dataset.s; });
+
+// 九、渲染调色板
+const palette=document.getElementById('palette');
+for(const [name,color] of Object.entries(PALETTE)){
+  const d=document.createElement('div'); d.className='swatch'; d.style.background=color;
+  d.innerHTML=`<span>${name}</span>`; palette.appendChild(d); }
+
+loop();
+</script></body></html>
